@@ -1,5 +1,6 @@
 import { AdminComponent } from './pages/admin/admin.component';
 import { Routes } from '@angular/router';
+import { adminGuard, authGuard } from './guards/auth.guard';
 import { RecipeListComponent } from './pages/recipe-list/recipe-list.component';
 import { RecipeDetailComponent } from './pages/recipe-detail/recipe-detail.component';
 import { NotFoundComponent } from './pages/not-found/not-found.component';
@@ -12,9 +13,9 @@ export const routes: Routes = [
   { path: '', component: RecipeListComponent, title: 'Inicio | Food For My Soul' },
   { path: 'recipes', redirectTo: '', pathMatch: 'full' },
   { path: 'comunidad', component: CommunityComponent, title: 'Comunidad | Food For My Soul' },
-  { path: 'publicar', component: PublishComponent, title: 'Publicar | Food For My Soul' },
-  { path: 'recipes/:id/editar', component: PublishComponent, title: 'Editar receta | Food For My Soul' },
-  { path: 'admin', component: AdminComponent, title: 'Administración | Food For My Soul' },
+  { path: 'publicar', component: PublishComponent, canActivate: [authGuard], title: 'Publicar | Food For My Soul' },
+  { path: 'recipes/:id/editar', component: PublishComponent, canActivate: [authGuard], title: 'Editar receta | Food For My Soul' },
+  { path: 'admin', component: AdminComponent, canActivate: [adminGuard], title: 'Administración | Food For My Soul' },
   { path: 'bot', component: BotComponent, title: 'Bot | Food For My Soul' },
   { path: 'ia', redirectTo: 'bot', pathMatch: 'full' },
   { path: 'perfil', component: ProfileComponent, title: 'Perfil | Food For My Soul' },

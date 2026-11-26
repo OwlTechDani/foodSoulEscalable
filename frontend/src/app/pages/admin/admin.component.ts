@@ -38,7 +38,7 @@ export class AdminComponent implements OnInit {
   get allowed() { return this.auth.user?.role === 'admin'; }
   get currentId() { return this.auth.user?.id; }
   label(kind: string) { return kind === 'category' ? 'Categoría' : kind === 'tag' ? 'Etiqueta' : 'Tipo'; }
-  ngOnInit() { this.load(); }
+  ngOnInit() { if (this.allowed) this.load(); }
   load() {
     this.catalog.getAll().subscribe({ next: items => this.items = items, error: () => this.error = 'No se pudo cargar el catálogo' });
     this.catalog.users().subscribe({ next: users => this.users = users, error: response => this.error = response.error?.error || 'No se pudieron cargar los usuarios' });

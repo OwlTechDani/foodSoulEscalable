@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { BehaviorSubject, catchError, of, tap, throwError } from 'rxjs';
+import { Router } from '@angular/router';
+import { BehaviorSubject, Observable, catchError, map, of, shareReplay, tap } from 'rxjs';
 export interface User { id: string; name: string; email: string; role: 'user' | 'admin'; active?: boolean; }
 interface Session { user: User; token: string; }
 @Injectable({ providedIn: 'root' })
@@ -9,17 +10,34 @@ export class AuthService {
   readonly changes = this.state.asObservable();
   get user() { return this.state.value; }
   private readonly url = 'http://localhost:3000/api/auth';
-  constructor(private readonly http: HttpClient) {
-    if (sessionStorage.getItem('token')) this.http.get<{user: User}>(this.url + '/me', this.options).subscribe({ next: result => this.state.next(result.user), error: () => { sessionStorage.removeItem('token'); } });
+  private readonly initialLoad?: Observable<User | undefined>;
+  constructor(private readonly http: HttpClient, private readonly router: Router) {
+    if (this.getToken()) {
+      this.initialLoad = this.http.get<{ user: User }>(this.url + '/me').pipe(
+        tap(result => this.state.next(result.user)),
+        map(result => result.user),
+        catchError((error: { status?: number }) => {
+          if (error?.status === 401) this.clearSession();
+          return of(undefined);
+        }),
+        shareReplay(1),
+      );
+      this.initialLoad.subscribe();
+    }
   }
-  get options() { return { headers: { Authorization: 'Bearer ' + (sessionStorage.getItem('token') || '') } }; }
+  getToken(): string | null { return sessionStorage.getItem('token'); }
+  waitForSession(): Observable<User | undefined> { return this.user ? of(this.user) : (this.initialLoad ?? of(undefined)); }
   login(email: string, password: string) {
     return this.http.post<Session>(this.url + '/login', { email, password }).pipe(tap(result => this.setSession(result)));
   }
   register(name: string, email: string, password: string) {
     return this.http.post<Session>(this.url + '/register', { name, email, password }).pipe(tap(result => this.setSession(result)));
   }
-  logout() { return this.http.post<void>(this.url + '/logout', {}, this.options).pipe(catchError(response => response.status === 401 ? of(undefined) : throwError(() => response)), tap(() => { this.state.next(undefined); sessionStorage.removeItem('token'); })); }
+  logout() {
+    const request = this.getToken() ? this.http.post<void>(this.url + '/logout', {}) : of(undefined);
+    return request.pipe(catchError(() => of(undefined)), tap(() => { this.clearSession(); this.router.navigateByUrl('/perfil'); }));
+  }
+  clearSession() { sessionStorage.removeItem('token'); this.state.next(undefined); }
   canManage(owner: string) { return !!this.user && (this.user.id === owner || this.user.role === 'admin'); }
-  private setSession(result: Session) { this.state.next(result.user); sessionStorage.setItem('token', result.token); }
+  private setSession(result: Session) { sessionStorage.setItem('token', result.token); this.state.next(result.user); }
 }

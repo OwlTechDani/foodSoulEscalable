@@ -164,3 +164,108 @@ test('likes: aplica la respuesta del servidor, bloquea duplicados y permite rein
   const guest = new RecipeDetailComponent(route(recipe.id), { setLike: () => assert.fail('Requiere sesión') }, {}, {user: undefined});
   guest.recipe = recipe; guest.toggleLike();
 });
+
+const { Injector, runInInjectionContext } = await import('@angular/core');
+const { HttpRequest } = await import('@angular/common/http');
+const { Router } = await import('@angular/router');
+const { firstValueFrom } = await import('rxjs');
+const { AuthService } = await import('../src/app/services/auth.service.ts');
+const { authInterceptor } = await import('../src/app/interceptors/auth.interceptor.ts');
+const { authGuard, adminGuard } = await import('../src/app/guards/auth.guard.ts');
+
+function withSessionStorage(run) {
+  const prev = globalThis.sessionStorage;
+  const store = new Map();
+  globalThis.sessionStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: k => store.delete(k),
+  };
+  return Promise.resolve(run(store)).finally(() => {
+    if (prev === undefined) delete globalThis.sessionStorage;
+    else globalThis.sessionStorage = prev;
+  });
+}
+
+test('AuthService: getToken, restauración en 401 vs fallo de red y logout con redirección', () =>
+  withSessionStorage(async () => {
+    const navs = [];
+    const router = { navigateByUrl: url => navs.push(url) };
+    sessionStorage.setItem('token', 'tok-1');
+    const keepOnOffline = new AuthService({ get: () => throwError(() => ({ status: 0 })) }, router);
+    assert.equal(keepOnOffline.getToken(), 'tok-1');
+
+    const clearOn401 = new AuthService({ get: () => throwError(() => ({ status: 401 })) }, router);
+    assert.equal(clearOn401.getToken(), null);
+
+    let tokenDuringChange = null;
+    const svc = new AuthService({
+      post: () => of({ user: { id: 'u1', role: 'user' }, token: 'tok-2' }),
+    }, router);
+    const sub = svc.changes.subscribe(user => { if (user) tokenDuringChange = svc.getToken(); });
+    await firstValueFrom(svc.login('a@b.com', 'secret123'));
+    sub.unsubscribe();
+    assert.equal(tokenDuringChange, 'tok-2');
+
+    sessionStorage.removeItem('token');
+    const offlineSvc = new AuthService({ post: () => throwError(() => ({ status: 0 })) }, router);
+    sessionStorage.setItem('token', 'tok-3');
+    await firstValueFrom(offlineSvc.logout());
+    assert.equal(offlineSvc.getToken(), null);
+    assert.equal(offlineSvc.user, undefined);
+    assert.deepEqual(navs, ['/perfil']);
+  }));
+
+test('authInterceptor: adjunta Bearer y limpia sesión en 401 fuera de /api/auth/', async () => {
+  const events = [];
+  let token = 'jwt-abc';
+  const injector = Injector.create({
+    providers: [
+      { provide: AuthService, useValue: { getToken: () => token, clearSession: () => { token = null; events.push('cleared'); } } },
+      { provide: Router, useValue: { navigateByUrl: url => events.push('nav:' + url) } },
+    ],
+  });
+  let sent;
+  await firstValueFrom(runInInjectionContext(injector, () =>
+    authInterceptor(new HttpRequest('GET', 'http://localhost:3000/api/recipes'), req => { sent = req; return of({}); })));
+  assert.equal(sent.headers.get('Authorization'), 'Bearer jwt-abc');
+
+  await assert.rejects(() => firstValueFrom(runInInjectionContext(injector, () =>
+    authInterceptor(new HttpRequest('POST', 'http://localhost:3000/api/auth/login', {}), () => throwError(() => ({ status: 401 }))))));
+  assert.deepEqual(events, []);
+
+  await assert.rejects(() => firstValueFrom(runInInjectionContext(injector, () =>
+    authInterceptor(new HttpRequest('POST', 'http://localhost:3000/api/recipes', {}), () => throwError(() => ({ status: 401 }))))));
+  assert.deepEqual(events, ['cleared', 'nav:/perfil']);
+  assert.equal(token, null);
+
+  await firstValueFrom(runInInjectionContext(injector, () =>
+    authInterceptor(new HttpRequest('GET', 'http://localhost:3000/api/recipes'), req => { sent = req; return of({}); })));
+  assert.equal(sent.headers.has('Authorization'), false);
+});
+
+test('authGuard y adminGuard protegen las rutas privadas y esperan sesión al recargar', async () => {
+  const redirect = { url: '/perfil' };
+  let state = { token: null, user: undefined, session: of(undefined) };
+  const injector = Injector.create({
+    providers: [
+      { provide: AuthService, useValue: {
+        getToken: () => state.token,
+        get user() { return state.user; },
+        waitForSession: () => state.session,
+      } },
+      { provide: Router, useValue: { createUrlTree: path => { assert.deepEqual(path, ['/perfil']); return redirect; } } },
+    ],
+  });
+  assert.equal(runInInjectionContext(injector, () => authGuard({}, {})), redirect);
+  state.token = 'tok';
+  assert.equal(runInInjectionContext(injector, () => authGuard({}, {})), true);
+  state.session = of({ id: '1', role: 'user' });
+  assert.equal(await firstValueFrom(runInInjectionContext(injector, () => adminGuard({}, {}))), redirect);
+  state.session = of({ id: '2', role: 'admin' });
+  assert.equal(await firstValueFrom(runInInjectionContext(injector, () => adminGuard({}, {}))), true);
+  assert.deepEqual(routes.find(r => r.path === 'publicar').canActivate, [authGuard]);
+  assert.deepEqual(routes.find(r => r.path === 'recipes/:id/editar').canActivate, [authGuard]);
+  assert.deepEqual(routes.find(r => r.path === 'admin').canActivate, [adminGuard]);
+  assert.equal(routes.find(r => r.path === '').canActivate, undefined);
+});
